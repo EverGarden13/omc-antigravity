@@ -1,0 +1,24 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/58af8364-97d5-415f-b656-9ba4e01a5d97",
+  "conversationId": "58af8364-97d5-415f-b656-9ba4e01a5d97",
+  "cwd": "/work/repo",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "ralph fix the failing test",
+  "modelName": "gemini-4-neon-high",
+  "rootConversationId": "58af8364-97d5-415f-b656-9ba4e01a5d97",
+  "stepIdx": 8,
+  "toolCall": {
+    "args": {
+      "Model": "inherit",
+      "Prompt": "<redacted>",
+      "Role": "Math Helper",
+      "TypeName": "research"
+    },
+    "id": "call_12758845150177206844",
+    "name": "invoke_subagent"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/58af8364-97d5-415f-b656-9ba4e01a5d97/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/work/repo"
+  ]
+}
