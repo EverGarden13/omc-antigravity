@@ -1,3 +1,26 @@
+# omc-antigravity: oh-my-claudecode for Google Antigravity CLI
+
+Run [oh-my-claudecode](https://github.com/Yeachan-Heo/oh-my-claudecode) (OMC) inside the Antigravity CLI (`agy`): its
+skills, agents, MCP tools and hooks, including magic keywords, the ralph loop and git guardrails. OMC itself is
+unchanged; everything for Antigravity lives in [`agy/`](agy/README.md).
+
+```bash
+git clone https://github.com/EverGarden13/omc-antigravity && cd omc-antigravity
+node agy/install.mjs      # builds and installs the agy plugin `oh-my-claudecode`
+node --test agy/          # optional self-test (needs node 20+ and agy on PATH)
+```
+
+Tested with agy 1.6.0 and OMC 5.14.0 on Linux. See [`agy/README.md`](agy/README.md) for how it works, what is not
+available under agy (subagent tracking, pre-compaction and session-end hooks), the kill switch and how to update
+from upstream.
+
+This is an unofficial community fork, not affiliated with the oh-my-claudecode authors or with Google. OMC is MIT
+licensed by its contributors (see [LICENSE](LICENSE)); please send OMC issues upstream and Antigravity-port issues here.
+
+---
+
+*The original oh-my-claudecode README follows.*
+
 English | [한국어](README.ko.md) | [中文](README.zh.md) | [日本語](README.ja.md) | [Español](README.es.md) | [Tiếng Việt](README.vi.md) | [Português](README.pt.md)
 
 # oh-my-claudecode

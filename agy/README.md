@@ -25,6 +25,17 @@ install (skill-name clash) changes nothing; a failure after that point can leave
 State goes to `OMC_STATE_DIR` (from `~/.claude/settings.json`, else `~/.omc-state`), shared with Claude Code; nothing
 is written into repos.
 
+## Updating from upstream OMC
+
+```bash
+git fetch upstream --tags
+git rebase <new OMC release tag>   # the port only adds files under agy/
+node --test agy/                   # runs the new OMC hook scripts through the shim: catches contract changes
+node agy/install.mjs
+```
+
+The fixtures in `agy/fixtures/` are real agy payloads; re-capture them if a new agy changes its hook contract.
+
 ## Event mapping
 
 | agy event | OMC (Claude Code) hooks run | Reply to agy |
