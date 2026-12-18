@@ -11,7 +11,7 @@ node --test agy/          # optional self-test (needs node 20+ and agy on PATH)
 ```
 
 Tested with agy 1.6.0 and OMC 5.14.0 on Linux. See [`agy/README.md`](agy/README.md) for how it works, what is not
-available under agy (subagent tracking, pre-compaction and session-end hooks), the kill switch and how to update
+available under agy (pre-compaction and session-end hooks), the kill switch and how to update
 from upstream.
 
 This is an unofficial community fork, not affiliated with the oh-my-claudecode authors or with Google. OMC is MIT

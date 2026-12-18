@@ -15,5 +15,5 @@ equivalent:
 
 Hook notes: OMC hooks run through an adapter. Magic keywords are read from your user message at the start of a
 turn, git guardrails apply while ralph or autopilot runs, and the ralph Stop loop sends you back to work once per
-turn while ralph is active, until `/cancel` (load the `cancel` skill); it never overrides a user cancel. Claude-only events (subagent tracking, pre-compaction checkpoint, session end)
-do not exist here. Kill switches: `DISABLE_OMC=1`, or `agy plugin disable oh-my-claudecode`.
+turn while ralph is active, until `/cancel` (load the `cancel` skill); it never overrides a user cancel. Subagents you start are tracked by OMC; the pre-compaction checkpoint and session-end
+hooks do not exist here. Kill switches: `DISABLE_OMC=1`, or `agy plugin disable oh-my-claudecode`.

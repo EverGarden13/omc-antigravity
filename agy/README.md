@@ -43,7 +43,8 @@ The fixtures in `agy/fixtures/` are real agy payloads; re-capture them if a new 
 | `PreInvocation`, root conversation, `invocationNum` 0 | `UserPromptSubmit` (`prompt` = `lastUserInput`) | context as a system message; a block terminates the turn |
 | `SessionStart` (root) | `SessionStart` | context as a system message |
 | `PreToolUse` | `PreToolUse`, tool names mapped back (`run_command`→`Bash`, `call_mcp_tool`→`mcp__<server>__<tool>`) | exit 2 or deny/ask → `decision` |
-| `PostToolUse` | `PostToolUse`, or `PostToolUseFailure` when `error` is set | `{}` (side effects only) |
+| `PostToolUse` | `PostToolUse`, or `PostToolUseFailure` when `error` is set; after `invoke_subagent` also `SubagentStart` (agent id = the new subagent's conversation) | `{}` (side effects only) |
+| `Stop` of a subagent | `SubagentStop` (the subagent is never looped) | `{}` |
 | `Stop` (root, `terminationReason` `NO_TOOL_CALL` only) | `Stop`, `stop_hook_active` = `continuationActive` | first block → `{"decision":"continue"}` |
 
 `session_id` is the root conversation, so subagents share ralph and guardrail state. A user cancel, an error or an agy
@@ -52,7 +53,7 @@ shim's own Stop "continue" skips keyword detection (a marker in agy's scratch fo
 
 ## Not available under agy
 
-No equivalent event: `SubagentStart`/`SubagentStop` (subagent tracking), `PreCompact`, `SessionEnd`,
+No equivalent event: `PreCompact`, `SessionEnd`,
 `PermissionRequest`, `InstructionsLoaded`, `SessionStart` init/maintenance. OMC's per-tool tips can't be injected
 from agy's `PreToolUse`, and transcript-reading guards get no transcript. `/team` maps to agy's own `/swarm` by rule,
 not by implementation. In headless `agy -p`, allow writes to the OMC state folder

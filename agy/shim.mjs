@@ -159,14 +159,26 @@ export function handle(agyEvent, p) {
       // OMC's post-tool scripts run for their side effects; agy cannot take their extra context here.
       const failed = typeof p.error === 'string' && p.error !== '';
       const tool = claudeTool(p.toolCall);
+      // agy has no SubagentStart: a finished invoke_subagent call names the new subagent's conversation.
+      const child = !failed && p.toolCall?.name === 'invoke_subagent' && /"conversationId":\s*"([^"]+)"/.exec(p.result || '')?.[1];
+      if (child) {
+        const a = p.toolCall.args || {};
+        run('SubagentStart', {
+          ...base, agent_id: child, agent_type: a.TypeName || 'subagent', prompt: a.Prompt, description: a.Role, model: a.Model,
+        });
+      }
       run(failed ? 'PostToolUseFailure' : 'PostToolUse',
         failed ? { ...base, ...tool, error: p.error } : { ...base, ...tool, tool_response: p.result ?? '' });
       return {};
     }
 
     case 'Stop': {
+      // agy has no SubagentStop: a subagent's own Stop is it. Subagents are never looped.
+      if (!isRoot) {
+        run('SubagentStop', { ...base, agent_id: p.conversationId, stop_hook_active: p.continuationActive === true });
+        return {};
+      }
       // Only a normal end of turn may be extended: never override a user cancel, an error or agy's budget limits.
-      if (!isRoot) return {};
       if (p.terminationReason && p.terminationReason !== 'NO_TOOL_CALL') { clearContinuation(p); return {}; }
       // All Stop scripts run (as in Claude Code) so each keeps its bookkeeping; every block reason is passed on.
       const results = run('Stop', { ...base, stop_hook_active: p.continuationActive === true });

@@ -196,3 +196,26 @@ test('a continuation marker never outlives its turn, whatever agy does with the 
     assert.match(resend().injectSteps?.[0]?.systemMessage?.systemMessage ?? '', /MAGIC KEYWORD: RALPH/, 'first re-send is handled');
   }
 });
+
+test('subagent start and stop are tracked by OMC under the root session (agy has no Subagent events)', () => {
+  const sb = sandbox();
+  const tracking = () => {
+    const f = existsSync(sb.state) && readdirSync(sb.state)
+      .map((p) => join(sb.state, p, 'state', 'sessions', 's11', 'subagent-tracking-state.json')).find(existsSync);
+    return f ? JSON.parse(readFileSync(f, 'utf8')) : null;
+  };
+  const created = 'Created the following subagent:\n{\n  "conversationId": "child-1",\n  "logAbsoluteUri": "file:///x"\n}';
+  agy(sb, 'PostToolUse', 'PostToolUse.invoke_subagent', {
+    ...ids('s11'), result: created, toolCall: { name: 'invoke_subagent', args: { TypeName: 'architect', Prompt: 'review calc.py', Role: 'reviewer' } },
+  });
+  const started = tracking()?.agents.find((a) => a.agent_id === 'child-1');
+  assert.equal(started?.agent_type, 'architect');
+  assert.equal(started?.status, 'running');
+
+  assert.deepEqual(agy(sb, 'Stop', 'Stop.subagent', { ...ids('s11', 'child-1'), continuationActive: false }), {}, 'subagent never loops');
+  assert.equal(tracking().agents.find((a) => a.agent_id === 'child-1').status, 'completed');
+
+  // A failed invoke_subagent call starts nothing.
+  agy(sb, 'PostToolUse', 'PostToolUse.invoke_subagent', { ...ids('s11'), error: 'denied', result: created.replace('child-1', 'child-2') });
+  assert.equal(tracking().agents.some((a) => a.agent_id === 'child-2'), false);
+});
