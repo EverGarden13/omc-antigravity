@@ -162,13 +162,19 @@ test('Stop never overrides a user cancel, an error or agy budget limits, and end
   assert.deepEqual(agy(sb, 'Stop', 'Stop', { ...ids('s8'), continuationActive: true, terminationReason: 'NO_TOOL_CALL' }), {}, 'no endless loop');
 });
 
-test('a repeated invocation 0 with the same prompt (continuation) does not restart ralph', () => {
+test('after a Stop continuation, invocation 0 of the same turn does not restart ralph; a re-sent message does', () => {
   const sb = sandbox();
   startRalph(sb, 's9');
   const file = ralphState(sb, 's9');
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), iteration: 7 }));
-  assert.deepEqual(startRalph(sb, 's9'), {}, 'same prompt again: nothing re-injected');
-  assert.equal(JSON.parse(readFileSync(file, 'utf8')).iteration, 7, 'iteration counter kept');
-  const fresh = agy(sb, 'PreInvocation', 'PreInvocation', { ...ids('s9'), invocationNum: 0, lastUserInput: 'autopilot add median to calc.py' });
-  assert.match(fresh.injectSteps[0].systemMessage.systemMessage, /MAGIC KEYWORD/, 'a new prompt is handled');
+  const st = () => JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...st(), awaiting_confirmation: false, iteration: 7 }));
+  const cont = agy(sb, 'Stop', 'Stop', { ...ids('s9'), continuationActive: false, terminationReason: 'NO_TOOL_CALL', lastUserInput: 'ralph fix the bug in calc.py' });
+  assert.equal(cont.decision, 'continue');
+  assert.deepEqual(startRalph(sb, 's9'), {}, 'continuation: nothing re-injected');
+  assert.equal(st().iteration, 8, 'iteration keeps counting (persistent-mode advanced it), not reset to 1');
+  // The user cancels, then sends the very same message again as a new turn: OMC must handle it (Claude Code does).
+  writeFileSync(file, JSON.stringify({ ...st(), active: false }));
+  const again = startRalph(sb, 's9');
+  assert.match(again.injectSteps[0].systemMessage.systemMessage, /MAGIC KEYWORD: RALPH/, 're-sent message is handled');
+  assert.equal(st().active, true, 'ralph restarted by the re-sent message');
 });

@@ -36,8 +36,8 @@ is written into repos.
 | `Stop` (root, `terminationReason` `NO_TOOL_CALL` only) | `Stop`, `stop_hook_active` = `continuationActive` | first block → `{"decision":"continue"}` |
 
 `session_id` is the root conversation, so subagents share ralph and guardrail state. A user cancel, an error or an agy
-budget stop is never overridden. Keyword detection runs once per new user message (remembered in agy's scratch folder),
-so a continuation cannot restart ralph. Any shim error replies `{}`.
+budget stop is never overridden. Every user message is handled, even a repeated one; only the turn resumed by the
+shim's own Stop "continue" skips keyword detection (a marker in agy's scratch folder), so it cannot restart ralph. Any shim error replies `{}`.
 
 ## Not available under agy
 

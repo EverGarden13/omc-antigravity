@@ -7,7 +7,7 @@
 // Every failure path prints `{}` (agy: allow / no-op), so a broken hook never blocks the agent.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -100,16 +100,25 @@ function deny(r) {
 
 const block = (r) => r.status === 2 || r.json?.decision === 'block';
 
-// agy has no per-message event and its payload does not mark continuations, so remember the last prompt handled
-// per conversation (in agy's own scratch folder, as its hook docs advise). A Stop continuation or a re-fired
-// invocation 0 with the same prompt then cannot restart ralph or re-inject keyword context.
-function newPrompt(p) {
-  if (!p.artifactDirectoryPath) return true;
-  const file = join(p.artifactDirectoryPath, 'scratch', '.omc-agy-last-prompt');
-  const key = createHash('sha256').update(p.lastUserInput).digest('hex');
-  try { if (readFileSync(file, 'utf8') === key) return false; } catch { /* first prompt */ }
-  try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, key); } catch { /* best effort */ }
-  return true;
+// agy's payload does not say whether invocation 0 starts a new user message or resumes after a Stop "continue". When
+// this shim answers "continue", it leaves a marker (in agy's own scratch folder, as its hook docs advise) holding that
+// turn's prompt; the next invocation 0 with the same prompt is that continuation and must not restart ralph. Any other
+// invocation 0, including the user sending the same text again later, is a new message, as in Claude Code.
+const marker = (p) => p.artifactDirectoryPath && join(p.artifactDirectoryPath, 'scratch', '.omc-agy-continuation');
+const promptKey = (p) => createHash('sha256').update(p.lastUserInput || '').digest('hex');
+
+function markContinuation(p) {
+  const file = marker(p);
+  if (!file) return;
+  try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, promptKey(p)); } catch { /* best effort */ }
+}
+
+function isContinuation(p) {
+  const file = marker(p);
+  if (!file || !existsSync(file)) return false;
+  let same = false;
+  try { same = readFileSync(file, 'utf8') === promptKey(p); rmSync(file, { force: true }); } catch { /* treat as new */ }
+  return same;
 }
 
 export function handle(agyEvent, p) {
@@ -122,7 +131,7 @@ export function handle(agyEvent, p) {
 
     case 'PreInvocation': {
       // Claude's UserPromptSubmit: once per user turn, in the root conversation only.
-      if (!isRoot || p.invocationNum !== 0 || !p.lastUserInput || !newPrompt(p)) return {};
+      if (!isRoot || p.invocationNum !== 0 || !p.lastUserInput || isContinuation(p)) return {};
       const results = run('UserPromptSubmit', { ...base, prompt: p.lastUserInput }, block);
       const blocked = results.find(block);
       if (blocked) {
@@ -154,8 +163,10 @@ export function handle(agyEvent, p) {
       if (!isRoot || (p.terminationReason && p.terminationReason !== 'NO_TOOL_CALL')) return {};
       // All Stop scripts run (as in Claude Code) so each keeps its bookkeeping; the first block wins.
       const results = run('Stop', { ...base, stop_hook_active: p.continuationActive === true });
-      const b = results.find(block);
-      return b ? { decision: 'continue', reason: b.json?.reason || b.stderr || 'Continue working.' } : {};
+      const reasons = results.filter(block).map((r) => r.json?.reason || r.stderr).filter(Boolean);
+      if (!reasons.length && !results.some(block)) return {};
+      markContinuation(p);
+      return { decision: 'continue', reason: reasons.join('\n\n') || 'Continue working.' };
     }
 
     default:
