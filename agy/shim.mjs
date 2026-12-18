@@ -113,6 +113,8 @@ function markContinuation(p) {
   try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, promptKey(p)); } catch { /* best effort */ }
 }
 
+const clearContinuation = (p) => { const f = marker(p); if (f) try { rmSync(f, { force: true }); } catch { /* ignore */ } };
+
 function isContinuation(p) {
   const file = marker(p);
   if (!file || !existsSync(file)) return false;
@@ -131,7 +133,11 @@ export function handle(agyEvent, p) {
 
     case 'PreInvocation': {
       // Claude's UserPromptSubmit: once per user turn, in the root conversation only.
-      if (!isRoot || p.invocationNum !== 0 || !p.lastUserInput || isContinuation(p)) return {};
+      if (!isRoot) return {};
+      // A marker still present at a later model call means agy did not restart the count for the continuation:
+      // drop it so it can never swallow the user's next message.
+      if (p.invocationNum !== 0) { clearContinuation(p); return {}; }
+      if (!p.lastUserInput || isContinuation(p)) return {};
       const results = run('UserPromptSubmit', { ...base, prompt: p.lastUserInput }, block);
       const blocked = results.find(block);
       if (blocked) {
@@ -160,11 +166,12 @@ export function handle(agyEvent, p) {
 
     case 'Stop': {
       // Only a normal end of turn may be extended: never override a user cancel, an error or agy's budget limits.
-      if (!isRoot || (p.terminationReason && p.terminationReason !== 'NO_TOOL_CALL')) return {};
-      // All Stop scripts run (as in Claude Code) so each keeps its bookkeeping; the first block wins.
+      if (!isRoot) return {};
+      if (p.terminationReason && p.terminationReason !== 'NO_TOOL_CALL') { clearContinuation(p); return {}; }
+      // All Stop scripts run (as in Claude Code) so each keeps its bookkeeping; every block reason is passed on.
       const results = run('Stop', { ...base, stop_hook_active: p.continuationActive === true });
       const reasons = results.filter(block).map((r) => r.json?.reason || r.stderr).filter(Boolean);
-      if (!reasons.length && !results.some(block)) return {};
+      if (!results.some(block)) { clearContinuation(p); return {}; }
       markContinuation(p);
       return { decision: 'continue', reason: reasons.join('\n\n') || 'Continue working.' };
     }

@@ -178,3 +178,21 @@ test('after a Stop continuation, invocation 0 of the same turn does not restart 
   assert.match(again.injectSteps[0].systemMessage.systemMessage, /MAGIC KEYWORD: RALPH/, 're-sent message is handled');
   assert.equal(st().active, true, 'ralph restarted by the re-sent message');
 });
+
+test('a continuation marker never outlives its turn, whatever agy does with the call count', () => {
+  const sb = sandbox();
+  const prompt = { lastUserInput: 'ralph fix the bug in calc.py' };
+  const resend = () => startRalph(sb, 's10');
+  for (const endTurn of [
+    () => agy(sb, 'PreInvocation', 'PreInvocation', { ...ids('s10'), ...prompt, invocationNum: 1 }), // agy kept counting
+    () => agy(sb, 'Stop', 'Stop', { ...ids('s10'), ...prompt, continuationActive: true, terminationReason: 'USER_CANCELED' }),
+  ]) {
+    startRalph(sb, 's10');
+    const file = ralphState(sb, 's10');
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), awaiting_confirmation: false }));
+    assert.equal(agy(sb, 'Stop', 'Stop', { ...ids('s10'), ...prompt, continuationActive: false, terminationReason: 'NO_TOOL_CALL' }).decision, 'continue');
+    endTurn();
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), active: false }));
+    assert.match(resend().injectSteps?.[0]?.systemMessage?.systemMessage ?? '', /MAGIC KEYWORD: RALPH/, 'first re-send is handled');
+  }
+});
