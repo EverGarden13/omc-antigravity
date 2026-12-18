@@ -6,7 +6,8 @@
 // through scripts/run.cjs), and translates their replies back into agy's strict reply schema.
 // Every failure path prints `{}` (agy: allow / no-op), so a broken hook never blocks the agent.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -71,7 +72,8 @@ function run(event, input, stop = () => false) {
       timeout: (h.timeout || 30) * 1000,
       encoding: 'utf8',
     });
-    const res = { status: r.status, json: parse(r.stdout), stderr: (r.stderr || '').trim() };
+    // Like Claude Code: a reply counts only on exit 0; exit 2 means "block" with the reason on stderr.
+    const res = { status: r.status, json: r.status === 0 ? parse(r.stdout) : null, stderr: (r.stderr || '').trim() };
     out.push(res);
     if (stop(res)) break;
   }
@@ -79,7 +81,7 @@ function run(event, input, stop = () => false) {
 }
 
 const context = (results) => results
-  .map((r) => r.json?.hookSpecificOutput?.additionalContext ?? r.json?.systemMessage)
+  .map((r) => r.json?.hookSpecificOutput?.additionalContext)
   .filter((x) => typeof x === 'string' && x.trim());
 
 const inject = (texts) => (texts.length
@@ -98,6 +100,18 @@ function deny(r) {
 
 const block = (r) => r.status === 2 || r.json?.decision === 'block';
 
+// agy has no per-message event and its payload does not mark continuations, so remember the last prompt handled
+// per conversation (in agy's own scratch folder, as its hook docs advise). A Stop continuation or a re-fired
+// invocation 0 with the same prompt then cannot restart ralph or re-inject keyword context.
+function newPrompt(p) {
+  if (!p.artifactDirectoryPath) return true;
+  const file = join(p.artifactDirectoryPath, 'scratch', '.omc-agy-last-prompt');
+  const key = createHash('sha256').update(p.lastUserInput).digest('hex');
+  try { if (readFileSync(file, 'utf8') === key) return false; } catch { /* first prompt */ }
+  try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, key); } catch { /* best effort */ }
+  return true;
+}
+
 export function handle(agyEvent, p) {
   const isRoot = !p.rootConversationId || p.rootConversationId === p.conversationId;
   const base = { session_id: p.rootConversationId || p.conversationId, cwd: p.cwd, permission_mode: 'default' };
@@ -108,7 +122,7 @@ export function handle(agyEvent, p) {
 
     case 'PreInvocation': {
       // Claude's UserPromptSubmit: once per user turn, in the root conversation only.
-      if (!isRoot || p.invocationNum !== 0 || !p.lastUserInput) return {};
+      if (!isRoot || p.invocationNum !== 0 || !p.lastUserInput || !newPrompt(p)) return {};
       const results = run('UserPromptSubmit', { ...base, prompt: p.lastUserInput }, block);
       const blocked = results.find(block);
       if (blocked) {
@@ -136,8 +150,10 @@ export function handle(agyEvent, p) {
     }
 
     case 'Stop': {
-      if (!isRoot) return {};
-      const results = run('Stop', { ...base, stop_hook_active: p.continuationActive === true }, block);
+      // Only a normal end of turn may be extended: never override a user cancel, an error or agy's budget limits.
+      if (!isRoot || (p.terminationReason && p.terminationReason !== 'NO_TOOL_CALL')) return {};
+      // All Stop scripts run (as in Claude Code) so each keeps its bookkeeping; the first block wins.
+      const results = run('Stop', { ...base, stop_hook_active: p.continuationActive === true });
       const b = results.find(block);
       return b ? { decision: 'continue', reason: b.json?.reason || b.stderr || 'Continue working.' } : {};
     }

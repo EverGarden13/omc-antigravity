@@ -1,9 +1,9 @@
 // Self-test for agy/shim.mjs: real OMC hook scripts, real captured agy payloads, scratch repo and state dir.
 // Run: node --test agy/
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,17 +23,21 @@ const ALLOWED = {
   Stop: ['decision', 'reason'],
 };
 
+const dirs = [];
+after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
 function sandbox() {
   const dir = mkdtempSync(join(tmpdir(), 'omc-agy-'));
+  dirs.push(dir);
   const repo = join(dir, 'repo');
   execFileSync('git', ['init', '-q', repo]);
   writeFileSync(join(repo, 'calc.py'), 'def average(xs):\n    return sum(xs) / len(xs)\n');
   execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'x', '--allow-empty']);
-  return { repo, state: join(dir, 'state') };
+  return { repo, state: join(dir, 'state'), artifacts: join(dir, 'artifacts') };
 }
 
 function agy(sb, event, fixtureName, patch = {}, env = {}) {
-  const payload = { ...fixture(fixtureName), cwd: sb.repo, ...patch };
+  const payload = { ...fixture(fixtureName), cwd: sb.repo, artifactDirectoryPath: sb.artifacts, ...patch };
   const r = spawnSync(process.execPath, [SHIM, event], {
     input: typeof patch === 'string' ? patch : JSON.stringify(payload),
     encoding: 'utf8',
@@ -114,15 +118,24 @@ test('SessionStart and PostToolUse replies stay within agy schema, including too
   agy(sb, 'SessionStart', 'SessionStart', ids('s6'));
   assert.deepEqual(agy(sb, 'PostToolUse', 'PostToolUse.run_command', ids('s6')), {});
   assert.deepEqual(agy(sb, 'PostToolUse', 'PostToolUse.edit_file', { ...ids('s6'), error: 'exit status 1' }), {});
+  const failState = readdirSync(sb.state).map((p) => join(sb.state, p, 'state', 'sessions', 's6', 'last-tool-error-state.json')).find(existsSync);
+  assert.ok(failState, 'a failed tool runs OMC PostToolUseFailure (it records the error)');
+  // OMC redacts the error text on purpose; the recorded tool name proves dispatch and the agy->Claude mapping.
+  assert.equal(JSON.parse(readFileSync(failState, 'utf8')).tool_name, 'Edit');
+  const ok = sandbox();
+  agy(ok, 'PostToolUse', 'PostToolUse.edit_file', ids('s6')); // error "" = success: no failure record
+  assert.equal(existsSync(ok.state) && readdirSync(ok.state).some((p) => existsSync(join(ok.state, p, 'state', 'sessions', 's6', 'last-tool-error-state.json'))), false);
   assert.deepEqual(agy(sb, 'SessionStart', 'SessionStart.subagent', ids('s6', 'child')), {});
 });
 
 test('fails open: junk input, broken plugin root, and the DISABLE_OMC kill switch', () => {
   const sb = sandbox();
   assert.deepEqual(agy(sb, 'PreToolUse', 'PreToolUse.run_command', 'not json'), {});
-  assert.deepEqual(agy(sb, 'PreToolUse', 'PreToolUse.run_command', { ...ids('s7'), ...gitReset }, { CLAUDE_PLUGIN_ROOT: join(sb.repo, 'nope') }), {});
   assert.deepEqual(agy(sb, 'PreInvocation', 'PreInvocation', { ...ids('s7'), invocationNum: 0, lastUserInput: 'ralph fix the bug in calc.py' }, { DISABLE_OMC: '1' }), {});
-  assert.equal(ralphState(sb, 's7'), null);
+  assert.equal(ralphState(sb, 's7'), null, 'kill switch: no OMC state');
+  startRalph(sb, 's7');
+  assert.equal(agy(sb, 'PreToolUse', 'PreToolUse.run_command', { ...ids('s7'), ...gitReset }).decision, 'deny', 'guard is live');
+  assert.deepEqual(agy(sb, 'PreToolUse', 'PreToolUse.run_command', { ...ids('s7'), ...gitReset }, { CLAUDE_PLUGIN_ROOT: join(sb.repo, 'nope') }), {}, 'broken root fails open');
   assert.deepEqual(agy(sb, 'Unknown', 'Stop', ids('s7')), {});
 });
 
@@ -135,4 +148,27 @@ test('agy tool calls map to the Claude tool names OMC matches on', () => {
   assert.equal(map('PreToolUse.call_mcp_tool').tool_name, 'mcp__example_server__memory_search');
   assert.deepEqual(claudeTool({ name: 'run_command', args: { CommandLine: 'ls' } }).tool_input.command, 'ls');
   assert.deepEqual(claudeTool({ name: 'call_mcp_tool', args: { ServerName: 's', ToolName: 't', Arguments: '{"q":1}' } }).tool_input, { q: 1 });
+});
+
+test('Stop never overrides a user cancel, an error or agy budget limits, and ends after one forced continuation', () => {
+  const sb = sandbox();
+  startRalph(sb, 's8');
+  const file = ralphState(sb, 's8');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), awaiting_confirmation: false }));
+  for (const terminationReason of ['USER_CANCELED', 'ERROR', 'MAX_TOKEN_BUDGET_EXCEEDED', 'MAX_FORCED_INVOCATIONS']) {
+    assert.deepEqual(agy(sb, 'Stop', 'Stop', { ...ids('s8'), continuationActive: false, terminationReason }), {}, terminationReason);
+  }
+  assert.equal(agy(sb, 'Stop', 'Stop', { ...ids('s8'), continuationActive: false, terminationReason: 'NO_TOOL_CALL' }).decision, 'continue');
+  assert.deepEqual(agy(sb, 'Stop', 'Stop', { ...ids('s8'), continuationActive: true, terminationReason: 'NO_TOOL_CALL' }), {}, 'no endless loop');
+});
+
+test('a repeated invocation 0 with the same prompt (continuation) does not restart ralph', () => {
+  const sb = sandbox();
+  startRalph(sb, 's9');
+  const file = ralphState(sb, 's9');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), iteration: 7 }));
+  assert.deepEqual(startRalph(sb, 's9'), {}, 'same prompt again: nothing re-injected');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).iteration, 7, 'iteration counter kept');
+  const fresh = agy(sb, 'PreInvocation', 'PreInvocation', { ...ids('s9'), invocationNum: 0, lastUserInput: 'autopilot add median to calc.py' });
+  assert.match(fresh.injectSteps[0].systemMessage.systemMessage, /MAGIC KEYWORD/, 'a new prompt is handled');
 });

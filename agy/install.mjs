@@ -7,7 +7,9 @@
 // --state-dir  OMC state root (default: OMC_STATE_DIR from ~/.claude/settings.json, else ~/.omc-state), so OMC
 //              never writes .omc/ into the repos agy works in.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,10 +24,10 @@ const die = (msg) => { console.error(`agy install: ${msg}`); process.exit(1); };
 function stateDir() {
   if (arg('--state-dir')) return resolve(arg('--state-dir'));
   try {
-    const s = JSON.parse(readFileSync(join(homedir(), '.claude', 'settings.json'), 'utf8'));
-    if (s.env?.OMC_STATE_DIR) return s.env.OMC_STATE_DIR;
+    const s = JSON.parse(readFileSync(join(HOME, '.claude', 'settings.json'), 'utf8'));
+    if (s.env?.OMC_STATE_DIR) return resolve(HOME, s.env.OMC_STATE_DIR.replace(/^~(?=\/|$)/, HOME));
   } catch { /* no Claude settings: use the default below */ }
-  return join(homedir(), '.omc-state');
+  return join(HOME, '.omc-state');
 }
 
 const agy = (...a) => spawnSync('agy', a, { env, encoding: 'utf8' });
@@ -33,6 +35,16 @@ const frontmatterName = (file) => (existsSync(file) ? /^name:\s*(\S+)/m.exec(rea
 const skillNames = (dir) => (existsSync(dir)
   ? readdirSync(dir).flatMap((d) => [d, frontmatterName(join(dir, d, 'SKILL.md'))]).filter(Boolean)
   : []);
+
+// 0. Skill-name clashes with the user's own or agy's built-in skills would shadow one of them. Check before touching
+//    an existing install, so a refused update leaves the working plugin in place.
+const ours = new Set([
+  ...skillNames(join(REPO, 'skills')),
+  ...readdirSync(join(REPO, 'commands')).filter((f) => f.endsWith('.md')).map((f) => `${NAME}-cmd-${f.slice(0, -3)}`),
+]);
+const theirs = [...skillNames(join(HOME, '.gemini', 'skills')), ...skillNames(join(HOME, '.gemini', 'antigravity-cli', 'builtin', 'skills'))];
+const clashes = [...new Set(theirs.filter((n) => ours.has(n)))];
+if (clashes.length) die(`skill name clash, nothing changed: ${clashes.join(', ')}`);
 
 // 1. Stage the checkout's own files (tracked + untracked, not ignored): no .git, no build caches.
 const stage = mkdtempSync(join(tmpdir(), 'omc-agy-stage-'));
@@ -47,12 +59,6 @@ rmSync(stage, { recursive: true, force: true });
 if (inst.status !== 0) die(`agy plugin install failed:\n${inst.stdout}${inst.stderr}`);
 const P = join(HOME, '.gemini', 'config', 'plugins', NAME);
 if (!existsSync(join(P, 'plugin.json'))) die(`no plugin at ${P}`);
-
-// 3. Skill-name clashes with the user's own or agy's built-in skills would shadow one of them.
-const ours = new Set(skillNames(join(P, 'skills')));
-const theirs = [...skillNames(join(HOME, '.gemini', 'skills')), ...skillNames(join(HOME, '.gemini', 'antigravity-cli', 'builtin', 'skills'))];
-const clashes = [...new Set(theirs.filter((n) => ours.has(n)))];
-if (clashes.length) { agy('plugin', 'uninstall', NAME); die(`skill name clash, nothing installed: ${clashes.join(', ')}`); }
 
 // 4. Hooks: agy's converter drops OMC's `args` (every hook becomes bare `node`) and moves hooks/hooks.json away.
 //    Restore OMC's manifest for the shim and route each agy event through it.
@@ -111,7 +117,8 @@ function splitLongSkill(dir) {
   const LIMIT = 23000; // bytes, leaving room for the pointer line
   if (Buffer.byteLength(body) <= 24000) return;
   let cut = body.lastIndexOf('\n', LIMIT);
-  while (Buffer.byteLength(body.slice(0, cut)) > LIMIT) cut = body.lastIndexOf('\n', cut - 1);
+  while (cut > 0 && Buffer.byteLength(body.slice(0, cut)) > LIMIT) cut = body.lastIndexOf('\n', cut - 1);
+  if (cut <= 0) return; // no line break to split at: leave it for agy to truncate rather than mangle it
   const rest = join(dir, 'agy-continued.md');
   writeFileSync(rest, body.slice(cut + 1));
   writeFileSync(file, `${fm}${body.slice(0, cut)}\n\n> **This skill continues in \`${rest}\`. Read that file now, before acting on this skill.**\n`);
@@ -145,9 +152,15 @@ for (const f of readdirSync(join(P, 'agents')).filter((x) => x.endsWith('.md')))
 mkdirSync(join(P, 'rules'), { recursive: true });
 cpSync(join(REPO, 'agy', 'rules.md'), join(P, 'rules', 'AGENTS.md'));
 
-// 9. 28 OMC skills run the `omc` CLI. Put it on PATH unless the user already has one there.
+// 9. 28 OMC skills run the `omc` CLI. Link ~/.local/bin/omc unless an `omc` is already on PATH; replace only a link
+//    this script made (it points into the agy plugins folder), so a stale one never blocks an install.
 const omcLink = join(HOME, '.local', 'bin', 'omc');
-if (!existsSync(omcLink)) {
+let link = null;
+try { link = lstatSync(omcLink).isSymbolicLink() ? readlinkSync(omcLink) : 'not-a-link'; } catch { /* absent */ }
+const ourLink = link && link.startsWith(join(HOME, '.gemini', 'config', 'plugins'));
+const onPath = spawnSync('sh', ['-c', 'command -v omc'], { env, encoding: 'utf8' }).stdout.trim();
+if (ourLink || (!link && !onPath)) {
+  if (ourLink) rmSync(omcLink);
   mkdirSync(dirname(omcLink), { recursive: true });
   symlinkSync(join(P, 'bin', 'omc'), omcLink);
 }

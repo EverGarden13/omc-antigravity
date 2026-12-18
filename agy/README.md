@@ -5,8 +5,12 @@ Runs oh-my-claudecode's skills, agents, MCP tools and hooks in `agy`, from this 
 ```bash
 node agy/install.mjs            # install or update (re-run after pulling a new OMC version)
 node --test agy/                # self-test: real OMC hook scripts on captured agy payloads, plus the install
-agy plugin disable oh-my-claudecode   # kill switch (or DISABLE_OMC=1); `agy plugin uninstall oh-my-claudecode` removes it
+agy plugin disable oh-my-claudecode   # kill switch (or DISABLE_OMC=1)
+agy plugin uninstall oh-my-claudecode && rm -f ~/.local/bin/omc   # remove (the omc link is ours only if it points into ~/.gemini)
 ```
+
+Re-run `install.mjs` after moving or upgrading node: hook commands call the node that ran the install. A refused
+install (skill-name clash) changes nothing; a failure after that point can leave the plugin half-updated, so re-run it.
 
 `install.mjs` lets agy convert the Claude Code plugin, then fixes what the conversion breaks:
 
@@ -29,9 +33,11 @@ is written into repos.
 | `SessionStart` (root) | `SessionStart` | context as a system message |
 | `PreToolUse` | `PreToolUse`, tool names mapped back (`run_command`→`Bash`, `call_mcp_tool`→`mcp__<server>__<tool>`) | exit 2 or deny/ask → `decision` |
 | `PostToolUse` | `PostToolUse`, or `PostToolUseFailure` when `error` is set | `{}` (side effects only) |
-| `Stop` (root) | `Stop`, `stop_hook_active` = `continuationActive` | first block → `{"decision":"continue"}` |
+| `Stop` (root, `terminationReason` `NO_TOOL_CALL` only) | `Stop`, `stop_hook_active` = `continuationActive` | first block → `{"decision":"continue"}` |
 
-`session_id` is the root conversation, so subagents share ralph and guardrail state. Any shim error replies `{}`.
+`session_id` is the root conversation, so subagents share ralph and guardrail state. A user cancel, an error or an agy
+budget stop is never overridden. Keyword detection runs once per new user message (remembered in agy's scratch folder),
+so a continuation cannot restart ralph. Any shim error replies `{}`.
 
 ## Not available under agy
 
