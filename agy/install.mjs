@@ -7,7 +7,7 @@
 // --state-dir  OMC state root (default: OMC_STATE_DIR from ~/.claude/settings.json, else ~/.omc-state), so OMC
 //              never writes .omc/ into the repos agy works in.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +60,11 @@ mkdirSync(join(P, 'hooks'), { recursive: true });
 cpSync(join(REPO, 'hooks', 'hooks.json'), join(P, 'hooks', 'hooks.json'));
 const STATE = stateDir();
 const sq = (s) => `'${s.replaceAll("'", "'\\''")}'`;
-const cmd = (event, timeout) => ({ type: 'command', timeout, command: `OMC_STATE_DIR=${sq(STATE)} ${sq(process.execPath)} ./agy/shim.mjs ${event}` });
+const cmd = (event, timeout) => ({
+  type: 'command',
+  timeout,
+  command: `OMC_STATE_DIR=${sq(STATE)} CLAUDE_PLUGIN_ROOT=${sq(P)} ${sq(process.execPath)} ${sq(join(P, 'agy', 'shim.mjs'))} ${event}`,
+});
 writeFileSync(join(P, 'hooks.json'), `${JSON.stringify({
   [NAME]: {
     SessionStart: [cmd('SessionStart', 15)],
@@ -74,7 +78,10 @@ writeFileSync(join(P, 'hooks.json'), `${JSON.stringify({
 // 5. MCP server `t` must use the same state root.
 const mcpFile = join(P, 'mcp_config.json');
 const mcp = JSON.parse(readFileSync(mcpFile, 'utf8'));
-if (mcp.mcpServers?.t) mcp.mcpServers.t.env = { ...mcp.mcpServers.t.env, OMC_STATE_DIR: STATE, CLAUDE_PLUGIN_ROOT: P };
+if (mcp.mcpServers?.t) {
+  mcp.mcpServers.t.args = [join(P, 'agy', 'mcp.mjs')]; // starts it in the workspace, see agy/mcp.mjs
+  mcp.mcpServers.t.env = { ...mcp.mcpServers.t.env, OMC_STATE_DIR: STATE, CLAUDE_PLUGIN_ROOT: P };
+}
 writeFileSync(mcpFile, `${JSON.stringify(mcp, null, 2)}\n`);
 
 // 6. Skills: real paths for ${CLAUDE_PLUGIN_ROOT}; drop command-skills that duplicate a skill, and Claude-only `compact`.
@@ -138,7 +145,14 @@ for (const f of readdirSync(join(P, 'agents')).filter((x) => x.endsWith('.md')))
 mkdirSync(join(P, 'rules'), { recursive: true });
 cpSync(join(REPO, 'agy', 'rules.md'), join(P, 'rules', 'AGENTS.md'));
 
-// 9. Check the result the way agy's loader reads it.
+// 9. 28 OMC skills run the `omc` CLI. Put it on PATH unless the user already has one there.
+const omcLink = join(HOME, '.local', 'bin', 'omc');
+if (!existsSync(omcLink)) {
+  mkdirSync(dirname(omcLink), { recursive: true });
+  symlinkSync(join(P, 'bin', 'omc'), omcLink);
+}
+
+// 10. Check the result the way agy's loader reads it.
 const v = agy('plugin', 'validate', P, '--json');
 const report = JSON.parse((v.stdout.match(/^\{[\s\S]*?^\}/m) || ['{}'])[0]);
 const errors = (report.findings || []).filter((f) => f.severity === 'error');

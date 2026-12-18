@@ -103,6 +103,8 @@ test('Stop keeps an active ralph loop going and lets it end after cancel', () =>
   assert.equal(cont.decision, 'continue');
   assert.match(cont.reason, /RALPH LOOP/);
   assert.deepEqual(agy(sb, 'Stop', 'Stop.subagent', ids('s5', 'child')), {}, 'subagents never loop');
+  // Claude Code shares OMC_STATE_DIR; another session (another agy chat or a Claude session) must not loop on it.
+  assert.deepEqual(agy(sb, 'Stop', 'Stop', { ...ids('other-session'), continuationActive: false }), {});
   writeFileSync(file, JSON.stringify({ ...state, active: false, awaiting_confirmation: false }));
   assert.deepEqual(agy(sb, 'Stop', 'Stop', { ...ids('s5'), continuationActive: true }), {});
 });
